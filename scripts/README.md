@@ -5,6 +5,8 @@
 
 **Objetivo:** Practicar Bash con scripts pequeños que comprueban cosas de la máquina y de la red (variables, comillas, `if`, bucles, funciones, opciones y códigos de salida), que fallan en voz alta cuando algo va mal, y verificar que están bien escritos con ShellCheck.
 
+También hay un script que **protege datos**: `backup.sh` hace una copia comprimida con fecha, la **verifica** y **solo entonces borra las más viejas**, y lo lanza un *timer* de systemd.
+
 
 ## Qué hay
 
@@ -53,6 +55,16 @@
 
     **Códigos de salida**: `0` si todas responden, `1` si alguna no responde y `2` si no se le da exactamente un argumento.
 
+6. **`backup.sh`**
+    **Qué hace**: crea una copia comprimida (`.tar.gz`) de una carpeta con la fecha y la hora en el nombre, **verifica** que la copia se puede leer y **solo entonces** borra las copias más viejas, quedándose con las últimas N. Apunta lo que hace en `backup.log` dentro de la carpeta de copias.
+
+    **Cómo se usa**: con cuatro opciones: `-s ORIGEN` (carpeta de la que hacer la copia, **obligatoria**), `-o DESTINO` (dónde guardar las copias; por defecto `~/copias`), `-k N` (cuántas copias conservar, un entero mayor que 0; por defecto `7`) y `-h` (muestra la ayuda). El orden de las opciones no importa.
+
+    - Ejemplo: `./backup.sh -s ~/datos-prueba -o ~/copias-prueba -k 3`
+
+    **Códigos de salida**: `0` si todo fue bien (o con `-h`), `1` si la copia o su verificación fallaron (en ese caso borra la copia a medias y **no rota**), `2` si se usa mal (falta `-s`, `-k` que no es un entero mayor que 0, opción desconocida o argumentos sueltos) y `3` si el origen no existe o no es una carpeta.
+
+    **El orden importa**: **crear → verificar → rotar**. Se borra lo viejo solo cuando la copia nueva ya se ha comprobado; así un fallo nunca me cuesta una copia buena.
 
 ## Cómo se comprueba
 
@@ -178,6 +190,76 @@ Código de salida `1`, porque una máquina no respondió. El comentario y la lí
 
 Este script me lo dieron con fallos a propósito y lo arreglé yo. Los síntomas eran tres: salían como máquinas cosas que no lo eran (`#`, `máquinas`, `de`, `prueba`: el `for ... in $(cat ...)` partía el comentario por palabras), el script terminaba con `0` aunque hubiera máquinas que no respondían (la variable que se marcaba era `fallos` y la que se leía era `fallo`) y faltaban comillas en `$maquina`. Lo arreglé con un `while IFS= read -r maquina; do ... done < "$archivo"`, dos pruebas con `continue` para saltar las líneas vacías (`-z`) y las que empiezan por `#` (`[[ $maquina == '#'* ]]`), el nombre de variable bien escrito y `set -euo pipefail` completo.
 
+### **Caso 8:** `backup.sh`: cómo reacciona a cada llamada
+
+| Llamada | Qué hizo | Código |
+|---|---|---|
+| `./backup.sh -h` | Muestra el uso | 0 |
+| `./backup.sh` | Muestra el uso | 2 |
+| `./backup.sh -s /no/existe` | `El origen no existe o no es una carpeta` | 3 |
+| `./backup.sh -s ~/datos-prueba -k 0` | `El numero de copias a conservar debe ser un entero mayor que 0: 0` | 2 |
+| `./backup.sh -s ~/datos-prueba -k abc` | `El numero de copias a conservar debe ser un entero mayor que 0: abc` | 2 |
+| `./backup.sh -s ~/datos-prueba sobra` | `Sobran argumentos sueltos` | 2 |
+| `./backup.sh -x` | `./backup.sh: illegal option -- x` y el uso | 2 |
+| `./backup.sh -s ~/datos-prueba -o ~/copias-prueba -k 3` | `OK /home/usuario/copias-prueba/copia-2026-12-07_171610.tar.gz (4.0K; conservadas: 3)` | 0 |
+
+`-k 0` hay que rechazarlo: con `head -n -0` la rotación recibiría **todas** las copias y las borraría todas.
+
+### **Caso 9:** restaurar una copia y compararla con el original
+
+```
+ls -1 ~/copias-prueba
+mkdir /tmp/prueba21/restaurado2
+tar -xzf ~/copias-prueba/NOMBRE-DE-LA-ULTIMA.tar.gz -C /tmp/prueba21/restaurado2
+diff -r ~/datos-prueba /tmp/prueba21/restaurado2
+echo "$?"
+```
+
+`diff -r` **no escribe nada** y `echo "$?"` da `0`: lo restaurado es idéntico al original. **Restauro siempre en una carpeta nueva**, nunca encima de los datos. `tar -tzf` solo prueba que la copia **se puede leer**; **restaurar y comparar** prueba que **tiene lo que debe**.
+
+### **Caso 10:** una copia es una foto del momento
+
+Creé `informes/febrero.txt`, ejecuté `backup.sh` y listé con `tar -tzf ... | grep febrero`: sale **en la copia nueva** y **no en la anterior**, que se hizo antes de crear el archivo.
+
+### **Caso 11:** el *timer* lo ejecuta solo
+
+Con `backup.service` (`Type=oneshot`, `ExecStart` con `-k 3`) y `backup.timer` (`OnCalendar=minutely`), instalados en `/etc/systemd/system/`:
+
+```
+sudo systemctl start backup.service      # una vez, a mano, sin el timer
+journalctl -u backup.service -n 5        # el OK: ... (4.0K; conservadas: 3) que escribe el script
+sudo systemctl enable --now backup.timer
+systemctl list-timers | grep backup
+```
+
+`status` del servicio muestra `inactive (dead)` al acabar: es un `oneshot`, **no es un fallo**. Tras unos 5 minutos:
+
+```
+ls -l ~/copias-prueba
+total 16
+-rw-rw-r-- 1 usuario usuario 2684 Dec  8 10:21 backup.log
+-rw-r--r-- 1 usuario usuario  302 Dec  8 10:19 copia-2026-12-08_101914.tar.gz
+-rw-r--r-- 1 usuario usuario  302 Dec  8 10:20 copia-2026-12-08_102010.tar.gz
+-rw-r--r-- 1 usuario usuario  302 Dec  8 10:21 copia-2026-12-08_102124.tar.gz
+
+tail -n 8 ~/copias-prueba/backup.log
+2026-12-08 10:20:10 BORRADA /home/usuario/copias-prueba/copia-2026-12-08_101725.tar.gz
+2026-12-08 10:20:10 OK /home/usuario/copias-prueba/copia-2026-12-08_102010.tar.gz (4.0K: conservadas: 3)
+2026-12-08 10:21:24 BORRADA /home/usuario/copias-prueba/copia-2026-12-08_101825.tar.gz
+2026-12-08 10:21:24 OK /home/usuario/copias-prueba/copia-2026-12-08_102124.tar.gz (4.0K: conservadas: 3)
+2026-12-08 10:22:13 BORRADA /home/usuario/copias-prueba/copia-2026-12-08_101914.tar.gz
+2026-12-08 10:22:13 OK /home/usuario/copias-prueba/copia-2026-12-08_102213.tar.gz (4.0K: conservadas: 3)
+2026-12-08 10:23:01 BORRADA /home/usuario/copias-prueba/copia-2026-12-08_102010.tar.gz
+2026-12-08 10:23:01 OK /home/usuario/copias-prueba/copia-2026-12-08_102301.tar.gz (4.0K: conservadas: 3)
+```
+
+Nota: el `ls` y el `tail` son de momentos distintos.
+
+Hay **3 copias** y el registro tiene líneas `BORRADA ...`: las ha borrado **el sistema, sin que yo tocara nada**.
+
+**Versión final:** `OnCalendar=*-*-* 03:00:00` con `Persistent=true` y `-k 7`. Con `systemd-analyze calendar "*-*-* 03:00:00"` comprobé la hora sin esperar: `Wed 2026-12-09 03:00:00 UTC`. `Persistent=true` hace que, si la máquina estaba apagada a esa hora, se ejecute al arrancar.
+
+
 ### Tabla «antes → ahora» (Día 19 → Día 20)
 
 | Caso                        | Ayer                                                            | Hoy                                            | Qué línea lo consigue                                                                                                        |
@@ -242,8 +324,17 @@ Este script me lo dieron con fallos a propósito y lo arreglé yo. Los síntomas
 | `No pude medir: ...` y código `3` (de `alerta-disco.sh`) | `df` no pudo medir la ruta de `-d`: no existe o no se puede leer | Que la ruta esté bien escrita (`ls` de esa ruta) |
 | `option requires an argument -- u` o `illegal option -- x` y el uso, código `2` | La opción `-u` se escribió sin valor, o se usó una opción que el script no tiene. El primer mensaje lo escribe `getopts` y el uso, mi script | La ayuda del propio script: `./alerta-disco.sh -h` |
 | `echo "$?"` da 1, 2 o 3 | `comprobar-ping.sh` y `comprobar-lista.sh`: 1 = alguna máquina no responde. `alerta-disco.sh`: 1 = uso igual o mayor que el umbral, 2 = mal uso, 3 = no se pudo medir. `renombrar.sh`: 1 = algún archivo no se renombró, 2 = mal uso | El **mensaje** que imprime el script (sale por stderr) y la cabecera del script |
+| `El origen no existe o no es una carpeta` y código `3` (de `backup.sh`) | `-s` apunta a algo que no existe o que no es una carpeta | La ruta que he pasado (`ls -ld RUTA`) y que sea una carpeta |
+| `El numero de copias a conservar debe ser un entero mayor que 0: ...` y código `2` | `-k` no es un entero mayor que 0; con `0` la rotación borraría todas las copias | El valor que he pasado a `-k` |
+| `status` del servicio muestra `203/EXEC` | systemd no pudo ejecutar el `ExecStart` | La ruta absoluta (sin `~`), que el script tenga `chmod +x` y que el nombre esté bien escrito *(no me ha salido; lo leí en el Día 8)* |
+| El *timer* está activo pero no hay copias nuevas | El *timer* se ejecuta pero el servicio falla, o el *timer* no es el que creo | `systemctl list-timers`, `systemctl status backup.service`, `journalctl -u backup.service -n 20` y `backup.log` |
 
 ## Límites
 
 - `set -e` **no avisa dentro de un `if` ni con `&&` o `||`**: lo vi con un `ls /no/existe` dentro de un `if` y con `||`; el script siguió y solo paró el `ls` que iba solo. Por eso la red de seguridad no sustituye a comprobar los casos que me importan.
 - `comprobar-ping.sh` y `comprobar-lista.sh` dependen de `ping`: un cortafuegos puede bloquearlo, y «NO RESPONDE» no significa que la máquina esté caída.
+- **Las copias viven en la misma máquina** que los datos: si muere el disco, mueren las dos. Cumplo **1 de 3** de la regla 3-2-1 (3 copias, 2 tipos de soporte, 1 fuera de casa).
+- **`tar -tzf` solo comprueba que la copia se puede leer**, no que tenga los datos correctos. Por eso restauro y comparo con `diff -r` a mano.
+- **Si dos copias se hacen en el mismo segundo**, tienen el mismo nombre y la segunda **pisa** a la primera en silencio. Con el *timer* no pasa (una vez al día), pero ejecutándolo a mano dos veces seguidas sí podría.
+- **`-o` borra cualquier `copia-*.tar.gz` de esa carpeta** (la rotación solo cuenta nombres): si apunto `-o` a una carpeta con archivos con ese patrón que no son del script, también se pueden borrar.
+- **Las copias no están cifradas** y se hacen siempre completas (no incrementales).

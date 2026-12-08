@@ -1,0 +1,7 @@
+[Unit]
+Description=Copia de seguridad de datos-prueba (práctica del Día 21)
+
+[Service]
+Type=oneshot
+User=ann
+ExecStart=/home/ann/devops-journey/scripts/backup.sh -s /home/ann/datos-prueba -o /home/ann/copias-prueba -k 7
