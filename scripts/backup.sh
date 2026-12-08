@@ -42,7 +42,7 @@ fi
 
 # 4 · Si falta -s (origen vacío) → mensaje, uso y exit 2
 if [[ -z $origen ]]; then
-    echo "Error: origen no especificado"
+    echo "Error: origen no especificado" >&2
     mostrar_uso
     exit 2
 fi
@@ -91,5 +91,5 @@ done
 
 tamano=$(du -h "$archivo" | cut -f1)
 restantes=$(find "$destino" -maxdepth 1 -name 'copia-*.tar.gz' | wc -l)
-registrar "OK $archivo ($tamano: conservadas: $restantes)"
+registrar "OK $archivo ($tamano; conservadas: $restantes)"
 echo "OK $archivo ($tamano; conservadas: $restantes)"

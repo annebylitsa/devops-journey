@@ -210,7 +210,7 @@ Este script me lo dieron con fallos a propósito y lo arreglé yo. Los síntomas
 ```
 ls -1 ~/copias-prueba
 mkdir /tmp/prueba21/restaurado2
-tar -xzf ~/copias-prueba/NOMBRE-DE-LA-ULTIMA.tar.gz -C /tmp/prueba21/restaurado2
+tar -xzf ~/copias-prueba/copia-2026-12-08_101725.tar.gz -C /tmp/prueba21/restaurado2
 diff -r ~/datos-prueba /tmp/prueba21/restaurado2
 echo "$?"
 ```

@@ -6,4 +6,4 @@ OnCalendar=*-*-* 03:00:00
 Persistent=true
 
 [Install]
-WantedBy=backup.service
+WantedBy=timers.target
