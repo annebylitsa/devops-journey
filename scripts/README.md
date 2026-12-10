@@ -66,6 +66,18 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
 
     **El orden importa**: **crear → verificar → rotar**. Se borra lo viejo solo cuando la copia nueva ya se ha comprobado; así un fallo nunca me cuesta una copia buena.
 
+7. **`log-report.sh`**
+    **Qué hace**: lee un registro de acceso de nginx (formato `combined`) y escribe un informe con **cuatro secciones**: las N IPs que más peticiones hacen, cuántas peticiones hay por código de estado, las rutas que dieron 404 y las peticiones por hora del día. Las líneas que no encajan con el formato se cuentan aparte como `sin código`.
+
+    **Cómo se usa**: `./log-report.sh ARCHIVO [N]`. `ARCHIVO` es el registro (obligatorio) y `N` cuántas IPs enseñar en el top (opcional, un entero mayor que 0; por defecto `5`).
+
+    - Ejemplo: `cd ~/devops-journey/labs/log-report && ../../scripts/log-report.sh muestra-nginx.log 3`
+
+    **Códigos de salida**: `0` si hace el informe (también si el archivo está vacío: lo dice y sale con `0`, no es un error), `2` si se usa mal (sin argumentos, con demasiados, o con una `N` que no es un entero mayor que 0) y `3` si no puede leer el archivo.
+
+    **Por qué cuenta con `awk` y no con `grep -c`**: con `set -e`, `grep -c` **sale con 1 cuando no encuentra nada** y mataría el script en silencio en un log sin 404. `awk` sale con `0` aunque no case nada, y `n + 0` escribe un `0` en lugar de una línea vacía.
+
+
 ## Cómo se comprueba
 
 Para comprobar con ShellCheck todos los scripts dentro del directorio, ejecuto el siguiente comando desde `~/devops-journey`:
@@ -259,6 +271,71 @@ Hay **3 copias** y el registro tiene líneas `BORRADA ...`: las ha borrado **el 
 
 **Versión final:** `OnCalendar=*-*-* 03:00:00` con `Persistent=true` y `-k 7`. Con `systemd-analyze calendar "*-*-* 03:00:00"` comprobé la hora sin esperar: `Wed 2026-12-09 03:00:00 UTC`. `Persistent=true` hace que, si la máquina estaba apagada a esa hora, se ejecute al arrancar.
 
+### **Caso 12:** `log-report.sh` con el log de muestra
+
+La muestra (`labs/log-report/muestra-nginx.log`) está **inventada**: 72 peticiones con IPs de documentación (`203.0.113.x`, `198.51.100.x`, `192.0.2.x`) y **una línea malformada a propósito** (alguien habló cifrado, TLS, al puerto 80).
+
+```
+cd ~/devops-journey/labs/log-report
+../../scripts/log-report.sh muestra-nginx.log
+```
+
+```
+=== Informe de muestra-nginx.log (72 peticiones) ===
+
+--- Las 5 IPs más frecuentes ---
+18 203.0.113.7
+16 198.51.100.23
+12 192.0.2.44
+8 203.0.113.99
+7 203.0.113.15
+
+--- Peticiones por código de estado ---
+200 32
+301 1
+304 11
+403 1
+404 22
+405 1
+500 3
+sin código: 1
+
+--- Rutas con 404 (las más pedidas primero) ---
+3 /wp-login.php
+3 /contact.html
+3 /admin
+2 /phpmyadmin/
+2 /favicon.ico
+2 /.env
+2 /blog/post-3.html
+1 /xmlrpc.php
+1 /robots.txt
+1 /login
+1 /.git/config
+1 /backup.zip
+
+--- Peticiones por hora del día ---
+08h 6
+09h 14
+10h 22
+11h 16
+12h 9
+13h 5
+```
+
+**Cómo sé que está bien**: los códigos más la fila `sin código` suman 72 (32+1+11+1+22+1+3+1) y las horas también (6+14+22+16+9+5). **La fila `sin código: 1`** es la línea malformada: sin ella, esa línea se colaba como un «código» falso (`"-"`) en la lista. Las rutas con la misma cuenta pueden salir en otro orden según el idioma del sistema.
+
+| Llamada | Resultado | Código |
+|---|---|---|
+| `./log-report.sh` (sin argumentos) | mensaje de uso | `2` |
+| `./log-report.sh muestra-nginx.log 0` | `N debe ser un entero mayor que 0: 0` y uso | `2` |
+| `./log-report.sh muestra-nginx.log abc` | `N debe ser un entero mayor que 0: abc` y uso | `2` |
+| `./log-report.sh no-existe.log` | `No puedo leer el archivo: no-existe.log` y el uso | `3` |
+| `./log-report.sh vacio.log` (archivo vacío) | `El archivo está vacío: vacio.log` | `0` |
+| un log sin ningún 404 | la sección de 404 dice `(ninguna)` | `0` |
+
+**También lo ejecuté sobre el registro real de mi nginx** (24 peticiones, de tres orígenes: mi navegador, `devops-lab` y la propia `devops-lab2`): las cuatro secciones salieron y los totales cuadraban con `wc -l`. **No pego ese informe aquí porque lleva IPs de mi red.** **ShellCheck** sobre los siete scripts: sin avisos.
+
 
 ### Tabla «antes → ahora» (Día 19 → Día 20)
 
@@ -328,6 +405,13 @@ Hay **3 copias** y el registro tiene líneas `BORRADA ...`: las ha borrado **el 
 | `El numero de copias a conservar debe ser un entero mayor que 0: ...` y código `2` | `-k` no es un entero mayor que 0; con `0` la rotación borraría todas las copias | El valor que he pasado a `-k` |
 | `status` del servicio muestra `203/EXEC` | systemd no pudo ejecutar el `ExecStart` | La ruta absoluta (sin `~`), que el script tenga `chmod +x` y que el nombre esté bien escrito *(no me ha salido; lo leí en el Día 8)* |
 | El *timer* está activo pero no hay copias nuevas | El *timer* se ejecuta pero el servicio falla, o el *timer* no es el que creo | `systemctl list-timers`, `systemctl status backup.service`, `journalctl -u backup.service -n 20` y `backup.log` |
+| `No puedo leer el archivo: ...` y código `3` (de `log-report.sh`) | La ruta no existe o no tengo permiso de lectura | `ls -l` del archivo. Los registros de nginx son de `root` y del grupo `adm`: copiarlos con `sudo cat /var/log/nginx/access.log > mi-copia` (la redirección la abre mi shell, así que la copia es mía) |
+| `N debe ser un entero mayor que 0: ...` y código `2` (de `log-report.sh`) | El segundo argumento no es un número entero positivo | Que `N` sea `5`, `10`…, sin signo ni letras |
+| En los códigos aparece una fila `sin código: N` | Hay N líneas que no encajan con el formato `combined` (por ejemplo, alguien habló TLS al puerto 80) | `grep -n` de un trozo de esa línea para verla; `$9` ya no es el código en esa línea porque los campos se corren |
+| La sección de 404 dice `(ninguna)` | Ningún 404 en ese registro; **no es un error** | Nada, o comprobar que el registro es el que quería |
+| El informe sale con ceros o con cosas raras en un registro que sé que tiene datos | El registro no tiene el formato `combined`: `$9` no es el código | `head -n 2` del registro y contar los campos |
+| Un script con `set -e` muere en silencio al contar con `grep -c` | `grep` sale con 1 cuando no encuentra nada, aunque `-c` escriba `0` | `echo "$?"` justo después; usar `awk` con `n + 0` o `grep -c ... \|\| true` |
+
 
 ## Límites
 
@@ -338,3 +422,10 @@ Hay **3 copias** y el registro tiene líneas `BORRADA ...`: las ha borrado **el 
 - **Si dos copias se hacen en el mismo segundo**, tienen el mismo nombre y la segunda **pisa** a la primera en silencio. Con el *timer* no pasa (una vez al día), pero ejecutándolo a mano dos veces seguidas sí podría.
 - **`-o` borra cualquier `copia-*.tar.gz` de esa carpeta** (la rotación solo cuenta nombres): si apunto `-o` a una carpeta con archivos con ese patrón que no son del script, también se pueden borrar.
 - **Las copias no están cifradas** y se hacen siempre completas (no incrementales).
+- **`log-report.sh` solo entiende el formato `combined` de nginx**: los campos se cogen por posición (`$1` es la IP, `$9` el código). Con otro formato el informe sale con cosas raras sin avisar. Lo único que detecta es una línea que no parece tener código (`sin código`), pero esa línea **no se analiza**, solo se cuenta.
+- **Las horas son «hora del día» y mezclan todos los días del registro**: un registro de varios días suma las 10h de todos. Agrupar por día y hora queda pendiente.
+- **Los empates en un top salen en un orden no definido**, y puede cambiar entre máquinas o idiomas: hay que comparar las cifras, no la posición.
+- **No lee registros rotados `.gz`** (haría falta `zcat`).
+- **El informe contiene IPs de personas reales**: no se publica un informe de un registro real sin taparlas (por ejemplo con `sed`, dejando `.xxx` en el último número), y aun así **se pierde información**: IPs distintas pasan a parecer la misma.
+- **Con `set -o pipefail` y un registro enorme**, `sort ... | head` podría acabar con `SIGPIPE` y matar el script. No pasa con registros pequeños; no lo he probado con uno grande.
+
