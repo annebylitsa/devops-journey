@@ -77,6 +77,35 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
 
     **Por qué cuenta con `awk` y no con `grep -c`**: con `set -e`, `grep -c` **sale con 1 cuando no encuentra nada** y mataría el script en silencio en un log sin 404. `awk` sale con `0` aunque no case nada, y `n + 0` escribe un `0` en lugar de una línea vacía.
 
+8. **`healthcheck.sh`**
+    **Qué hace**: hace **cinco comprobaciones de salud** de la máquina y escribe una línea `OK` o `FALLO` por cada una: disco usado, memoria usada, carga de la CPU, un servicio activo y un puerto escuchando. Al final escribe cuántos problemas hay. **Mide y avisa; no arregla nada.**
+
+    **Cómo se usa**: con seis opciones, todas opcionales, y `-h`: `-d N` (% de disco usado a partir del cual falla; por defecto `80`), `-m N` (% de memoria usada; por defecto `80`), `-c N` (carga de 5 minutos como % de los núcleos; por defecto `100`), `-r RUTA` (disco o carpeta a medir; por defecto `/`), `-s NOMBRE` (servicio que debe estar activo; por defecto `ssh`), `-p N` (puerto que debe estar escuchando; por defecto `22`) y `-h` (muestra la ayuda). El orden de las opciones no importa.
+
+    - Ejemplos: `./healthcheck.sh` · `./healthcheck.sh -s nginx -p 80` · `./healthcheck.sh -d 99 -m 1`
+
+    **Códigos de salida**: `0` si todo está bien (o con `-h`), `1` si alguna comprobación falla, `2` si se usa mal (opción desconocida o un valor que no es un número entero) y `3` si no pudo medir algo (por ejemplo, la ruta de `-r` no existe).
+
+    **Cómo mide cada cosa**:
+    - **Disco**: `df --output=pcent` sobre la ruta, quedándome solo con las cifras.
+    - **Memoria**: de `/proc/meminfo`, `(MemTotal - MemAvailable) * 100 / MemTotal`. Uso `MemAvailable` y **no** `MemFree` porque Linux usa la memoria «libre» como caché y la devuelve al instante cuando un programa la necesita: `MemFree` casi siempre parece estar a punto de acabarse y no pasa nada.
+    - **Carga**: el campo de 5 minutos de `/proc/loadavg`, multiplicado por 100 y dividido entre el número de núcleos (`nproc`). Así la carga sale como **% de lo que cabe**: `2.00` es el 50 % de una máquina de 4 núcleos y el 200 % de una de 1.
+    - **Servicio**: `systemctl is-active --quiet NOMBRE` (no escribe nada: solo contesta con el código).
+    - **Puerto**: `ss -tln | grep -q ":PUERTO "`. **El espacio del final es importante**: sin él, `:80` también casaría con `:8080`.
+    - **Decimales**: Bash solo entiende enteros (`[[ 0.52 -ge 1 ]]` da error), así que `awk` convierte `0.52` en `52` con `int()` y Bash divide con `$(( ))`.
+
+    **Umbrales por defecto y por qué los elegí**:
+
+    | Qué mide | Por defecto | Por qué ese valor | Cómo lo cambio |
+    |---|---|---|---|
+    | Disco usado | `80` % | El mismo que `alerta-disco.sh`: deja margen para actuar antes de que se llene, y con el disco lleno casi todo empieza a fallar | `-d N` (y `-r RUTA` para otro disco) |
+    | Memoria usada | `80` % | La lectura de «Linux ate my RAM» dice que hay que preocuparse cuando `available` baja del 20 %: eso es un 80 % usado | `-m N` |
+    | Carga (5 min) | `100` % de los núcleos | `100` % es «todos los núcleos ocupados»: a partir de ahí ya hay procesos esperando CPU. La lectura de Scout dice que `0.70` (70 %) es «investígalo»; elegí 100 para no tener falsas alarmas, y se puede bajar con `-c 70` | `-c N` |
+    | Servicio activo | `ssh` | Es el servicio que me deja entrar en la máquina: si está parado, la pierdo | `-s NOMBRE` |
+    | Puerto escuchando | `22` | Es el puerto de `ssh`; va con el servicio de arriba | `-p N` |
+
+    **Un dato de mi máquina**: el disco raíz de `devops-lab` está al **84 %**, así que con el umbral por defecto (80) el chequeo **siempre** marca `FALLO` en el disco. Lo dejo así a propósito y lo apunto: para esa máquina haría falta limpiar el disco o subir el umbral (`-d 90`).
+
 
 ## Cómo se comprueba
 
@@ -336,6 +365,64 @@ sin código: 1
 
 **También lo ejecuté sobre el registro real de mi nginx** (24 peticiones, de tres orígenes: mi navegador, `devops-lab` y la propia `devops-lab2`): las cuatro secciones salieron y los totales cuadraban con `wc -l`. **No pego ese informe aquí porque lleva IPs de mi red.** **ShellCheck** sobre los siete scripts: sin avisos.
 
+### **Caso 13:** `healthcheck.sh` con fallos de verdad
+
+Para no depender de cómo esté mi máquina, **fuerzo los fallos**: un disco de prueba casi lleno y un servicio parado. Todo con fallos reales, no con datos inventados.
+
+**a) Un disco casi lleno.** Preparé un disco pequeño de 64 MB (un archivo montado con `mount -o loop`, como el Día 9) en `/mnt/prueba23` y lo llené con `fallocate`:
+
+```
+./healthcheck.sh -r /mnt/prueba23; echo "código: $?"
+```
+
+```
+=== Chequeo de salud de devops-lab · 2026-12-14 16:16 ===
+FALLO Disco /mnt/prueba23: 98% (umbral 80%)
+OK    Memoria: 27% usada (umbral 80%)
+OK    Carga (5 min): 0% de 2 núcleos (umbral 100%)
+OK    Servicio ssh: activo
+OK    Puerto 22: alguien escucha
+
+Resultado: 1 problema(s)
+código: 1
+```
+
+Al borrar el relleno (`sudo rm /mnt/prueba23/relleno.bin`) y repetirlo: `OK    Disco /mnt/prueba23: 1% (umbral 80%)`, `Resultado: todo bien` y código `0`.
+
+**b) Un servicio parado de verdad** (nginx en `devops-lab2`, pasando el script por `nano`):
+
+```
+~/healthcheck.sh -s nginx -p 80; echo "código: $?"
+```
+
+```
+=== Chequeo de salud de devops-lab2 · 2026-12-14 17:30 ===
+OK    Disco /: 54% (umbral 80%)
+OK    Memoria: 10% usada (umbral 80%)
+OK    Carga (5 min): 0% de 2 núcleos (umbral 100%)
+FALLO Servicio nginx: no está activo
+FALLO Puerto 80: nadie escucha
+
+Resultado: 2 problema(s)
+código: 1
+```
+
+Con nginx arrancado, las cinco líneas salen `OK` y el código es `0`. **Son dos `FALLO`** (el servicio y el puerto) porque el puerto 80 es el de nginx: si el servicio está parado, no hay nadie escuchando.
+
+**c) Cómo fuerzo un fallo sin romper nada**: bajo el umbral. `-m 1` («falla si la memoria usada pasa del 1 %»), `-c 0` y `-s noexiste` hacen fallar la memoria, la carga y el servicio. **`-d 99` les quita de en medio el disco** (mi `/` está al 84 %): sin él, el código saldría 1 de todas formas y la prueba no demostraría nada.
+
+| Llamada | Qué pasa | Código |
+|---|---|---|
+| `./healthcheck.sh -h` | escribe la ayuda | `0` |
+| `./healthcheck.sh -d abc` | `La opción -d necesita un número entero: abc` y la ayuda | `2` |
+| `./healthcheck.sh -z` | `getopts` se queja de la opción y sale la ayuda | `2` |
+| `./healthcheck.sh -r /no/existe` | `No pude medir el disco: /no/existe` | `3` |
+| `./healthcheck.sh -d 99 -m 1` | un solo `FALLO` (memoria) | `1` |
+| `./healthcheck.sh -d 99 -c 0` | un solo `FALLO` (carga) | `1` |
+| `./healthcheck.sh -d 99 -s noexiste` | un solo `FALLO` (servicio) | `1` |
+
+**ShellCheck** sobre los ocho scripts: sin avisos y código `0`.
+
 
 ### Tabla «antes → ahora» (Día 19 → Día 20)
 
@@ -411,6 +498,13 @@ sin código: 1
 | La sección de 404 dice `(ninguna)` | Ningún 404 en ese registro; **no es un error** | Nada, o comprobar que el registro es el que quería |
 | El informe sale con ceros o con cosas raras en un registro que sé que tiene datos | El registro no tiene el formato `combined`: `$9` no es el código | `head -n 2` del registro y contar los campos |
 | Un script con `set -e` muere en silencio al contar con `grep -c` | `grep` sale con 1 cuando no encuentra nada, aunque `-c` escriba `0` | `echo "$?"` justo después; usar `awk` con `n + 0` o `grep -c ... \|\| true` |
+| `La opción -d necesita un número entero: ...` y código `2` (de `healthcheck.sh`) | Una opción numérica (`-d`, `-m`, `-c`, `-p`) recibió algo que no es un entero, como `abc` o `0.5` | El valor que pasé a esa opción: tiene que ser `50`, `90`… sin letras, puntos ni signos |
+| `No pude medir el disco: ...` y código `3` (de `healthcheck.sh`) | `df` no pudo medir la ruta de `-r`: no existe o no se puede leer | Que la ruta esté bien escrita (`ls -ld RUTA`) |
+| `FALLO Servicio X: no está activo` | `systemctl is-active` dijo que no: el servicio está parado, falló, o el nombre no existe | `systemctl status X` y `journalctl -u X -n 20`. Si el nombre no existe sale con 4; si existe y está parado, con 3 |
+| `FALLO Puerto N: nadie escucha` y el servicio **sí** está activo | El servicio está en marcha pero no escucha en ese puerto (puerto equivocado, escucha en otro, o aún está arrancando) | `sudo ss -tlnp` para ver qué escucha en cada puerto, y la configuración del servicio |
+| `FALLO Disco` **siempre**, en una máquina que parece bien | El disco está por encima del umbral de verdad (el mío estaba al 84 % con umbral 80) | `df -h` y `du -xh / --max-depth=1 \| sort -rh \| head` para ver qué ocupa; o subir el umbral con `-d` si es lo esperado |
+| `Carga (5 min): 0%` aunque la máquina está ocupada | La carga de **5 minutos** promedia y tarda en enterarse de un pico reciente | `uptime` (muestra 1, 5 y 15 minutos) y `top` para ver quién consume ahora |
+| Los `FALLO` desaparecen al guardar el informe con `./healthcheck.sh > informe.txt` | Los `FALLO` se estaban escribiendo por el canal de errores (`>&2`) y la redirección `>` solo guarda la salida normal | Que solo los mensajes de **error de uso** y de «No pude medir…» lleven `>&2`; probar con `./healthcheck.sh 2>/dev/null` |
 
 
 ## Límites
@@ -428,4 +522,12 @@ sin código: 1
 - **No lee registros rotados `.gz`** (haría falta `zcat`).
 - **El informe contiene IPs de personas reales**: no se publica un informe de un registro real sin taparlas (por ejemplo con `sed`, dejando `.xxx` en el último número), y aun así **se pierde información**: IPs distintas pasan a parecer la misma.
 - **Con `set -o pipefail` y un registro enorme**, `sort ... | head` podría acabar con `SIGPIPE` y matar el script. No pasa con registros pequeños; no lo he probado con uno grande.
+- **`healthcheck.sh` mide en el instante en que lo ejecuto: no vigila.** Para que vigile hay que lanzarlo con un *timer* (como `backup.sh`) y mirar los resultados en `journalctl`; todavía no lo he programado.
+- **Un puerto que escucha no prueba que el servicio responda bien**: nginx puede estar colgado y seguir con el puerto 80 abierto. Para eso haría falta pedir una página con `curl`.
+- **Solo comprueba un servicio y un puerto por llamada** y solo puertos **TCP** (`ss -tln` no enseña UDP).
+- **La carga es el promedio de 5 minutos**: un pico de unos segundos no se ve. Y la comparo con el número de núcleos: en una máquina de 1 núcleo, `0.70` ya es el 70 %.
+- **`int()` corta, no redondea** (`34,96` → `34`): el porcentaje puede salir 1 punto por debajo de lo que sale a mano. Con umbrales redondos no importa.
+- **Con el umbral por defecto (80) mi disco raíz siempre da `FALLO`** (está al 84 %): el script no sabe que es «normal» en mi máquina.
+- **Si `df`, `nproc` o `ss` no existen o cambian de formato**, las medidas pueden salir mal sin avisar: el script escribe `MemAvailable` y la columna de `ss` tal como salen en Ubuntu 24.04.
+
 
