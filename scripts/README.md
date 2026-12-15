@@ -106,6 +106,31 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
 
     **Un dato de mi máquina**: el disco raíz de `devops-lab` está al **84 %**, así que con el umbral por defecto (80) el chequeo **siempre** marca `FALLO` en el disco. Lo dejo así a propósito y lo apunto: para esa máquina haría falta limpiar el disco o subir el umbral (`-d 90`).
 
+9. **`provision.sh`**
+    **Qué hace**: deja una máquina Ubuntu **preparada de la misma manera cada vez que se ejecuta**: se puede lanzar una vez o diez y el resultado es el mismo (es *idempotente*). Hace seis cosas, en este orden: (1) crea el usuario `despliegue` **si no existe**; (2) instala `nginx` y `curl`; (3) crea la carpeta `/var/www/provision` con una página `index.html` y se la da a `despliegue`; (4) escribe el sitio de nginx `provision.local`, lo enciende con un enlace en `sites-enabled`, comprueba la sintaxis (`nginx -t`) y aplica el cambio con `reload`; (5) configura el cortafuegos `ufw`: entrante denegado, saliente permitido y abiertos el 22 y el 80; (6) comprueba al final con `curl` que el sitio contesta. Cada paso escribe una línea que empieza por `CREADO`, `YA ESTABA` o `ASEGURADO`.
+
+    **Cómo se usa**: sin opciones y **como root**: `sudo ./provision.sh`. Se puede ejecutar las veces que haga falta.
+
+    - Ejemplo: `sudo ./provision.sh` · y, para guardar lo que escribe: `sudo ./provision.sh > ~/informe.txt 2>&1`
+
+    **Códigos de salida**: `0` si todo quedó en su sitio, `1` si al final el sitio no contesta y `2` si no se ejecuta como root (escribe `Ejecútame con sudo: sudo ./provision.sh`).
+
+    **Por qué se puede repetir sin problema**: no uso ningún comando que falle o duplique algo la segunda vez, o, si lo uso, miro antes:
+
+    | Paso | Cómo lo hago | Qué pasa la 2.ª vez |
+    |---|---|---|
+    | Usuario | `if id "$usuario"` **mira antes**; `useradd` solo se ejecuta si no existe (si lo ejecutara con el usuario ya creado, saldría con el código `9`) | Escribe `YA ESTABA` |
+    | Paquetes | `apt-get install -y nginx curl` | `apt-get` dice que ya están en la última versión |
+    | Carpeta y página | `mkdir -p`, `>` (sustituye el archivo entero) y `chown -R` | Queda igual |
+    | Sitio de nginx | `>` para escribir el archivo y `ln -sfn` para el enlace (con `ln -s` daría error `File exists`) | Queda igual; `nginx -t` y `reload` se repiten sin efecto |
+    | Cortafuegos | `ufw default ...`, `ufw allow 22/tcp`, `ufw allow 80/tcp` y `ufw --force enable` | `ufw` escribe `Skipping adding existing rule` en las reglas que ya existían |
+
+    **Por qué lo escribí así**:
+    - **`apt-get` y no `apt`**: `apt` es para usarlo a mano y no garantiza que su salida o su comportamiento sean los mismos entre versiones; `apt-get` mantiene la compatibilidad, que es lo que quiero en un script.
+    - **`>` y no `>>`** para el archivo del sitio: con `>>` el bloque `server { ... }` se duplicaría en cada ejecución y nginx daría error.
+    - **`set -euo pipefail`**: si `nginx -t` falla, el script se **para antes del `reload`** y nginx sigue con la configuración que ya tenía cargada.
+    - **El 22 se abre antes de `ufw --force enable`**: si se activa el cortafuegos sin la regla del 22, se cierra la sesión SSH desde la que estoy trabajando y no puedo volver a entrar. **`--force`** evita la pregunta `y/n`, que un script no puede contestar. Y **antes de cerrar la sesión vieja abro una nueva** para comprobar que entra.
+
 
 ## Cómo se comprueba
 
@@ -423,6 +448,92 @@ Con nginx arrancado, las cinco líneas salen `OK` y el código es `0`. **Son dos
 
 **ShellCheck** sobre los ocho scripts: sin avisos y código `0`.
 
+### **Caso 14:** `provision.sh` desde una máquina limpia, dos veces
+
+`devops-lab2` ya tenía `nginx`, `curl` y `ufw` de otros días, así que **no es una máquina nueva**. Para acercarme, la dejo **como si el script no hubiera pasado nunca**, y lo ejecuto dos veces seguidas:
+
+```
+sudo userdel -r despliegue
+sudo rm -f /etc/nginx/sites-enabled/provision /etc/nginx/sites-available/provision
+sudo rm -rf /var/www/provision
+sudo ufw --force reset
+sudo systemctl reload nginx
+```
+
+**a) Comprobar que está limpia:**
+
+```
+id despliegue
+id: ‘despliegue’: no such user
+
+sudo ufw status
+Status: inactive
+
+ls /var/www
+html  miweb  otraweb
+```
+
+**b) Dos ejecuciones, guardando lo que escribe cada una, y comparar:**
+
+```
+sudo ./provision.sh > ~/desdecero1.txt 2>&1; echo $?
+0
+
+sudo ./provision.sh > ~/desdecero2.txt 2>&1; echo $?
+0
+
+diff ~/desdecero1.txt ~/desdecero2.txt
+1c1
+< CREADO      usuario despliegue
+---
+> YA ESTABA  usuario despliegue
+19,22c19,22
+< Rules updated
+< Rules updated (v6)
+< Rules updated
+< Rules updated (v6)
+---
+> Skipping adding existing rule
+> Skipping adding existing rule (v6)
+> Skipping adding existing rule
+> Skipping adding existing rule (v6)
+```
+
+**La segunda ejecución solo cambia dos cosas**, y las dos son lo esperable:
+- **Línea 1:** el usuario se crea la primera vez (`CREADO`) y la segunda ya existe (`YA ESTABA`).
+- **Líneas 19 a 22:** `ufw` **añade** las reglas del 22 y del 80 la primera vez (`Rules updated`, una por IPv4 y otra por IPv6) y la segunda las **salta** porque ya están (`Skipping adding existing rule`).
+
+Todo lo demás es **idéntico**, incluidas las líneas `ASEGURADO`.
+
+**c) El resultado en la máquina es el mismo después de las dos ejecuciones:**
+
+```
+curl -s -H 'Host: provision.local' http://127.0.0.1/
+<h1>Provisionado con provision.sh</h1>
+
+sudo ufw status
+Status: active
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW       Anywhere
+80/tcp                     ALLOW       Anywhere
+22/tcp (v6)                ALLOW       Anywhere (v6)
+80/tcp (v6)                ALLOW       Anywhere (v6)
+```
+
+**Una trampa que me encontré:** con `curl -sI ... | head -n 1` (solo la primera línea) un `HTTP/1.1 200 OK` **no prueba que sea mi página**. Cuando se me olvidó un `;` en el archivo del sitio, `nginx -t` falló y el script se paró antes del `reload`, pero `curl` seguía dando `200`... **con la página de otro sitio** (`<h1>Hello, World!</h1>`): nginx no conocía `provision.local` y contestó con su sitio por defecto. **Por eso miro el cuerpo (`curl -s`) y no solo el código.**
+
+**d) Otras pruebas:**
+
+| Prueba | Qué pasa | Código |
+|---|---|---|
+| `./provision.sh` **sin** `sudo` | `Ejecútame con sudo: sudo ./provision.sh` y no toca nada | `2` |
+| Un `;` que falta en el archivo del sitio | `nginx -t` falla y el script **se para antes del `reload`**; el sitio sigue contestando, pero con la configuración anterior (y el archivo roto queda en disco hasta que lo arreglo y vuelvo a ejecutar) | distinto de `0` |
+| Romperla a mano (`sudo systemctl stop nginx` y `sudo rm /var/www/provision/index.html`) y volver a ejecutar | Con nginx parado `curl -sI` **no escribe nada** (no hay nadie escuchando); después del script, `HTTP/1.1 200 OK` otra vez: `systemctl enable --now` arranca nginx y `>` reescribe la página | `0` |
+
+**ShellCheck** sobre los nueve scripts: sin avisos y código `0`.
+
 
 ### Tabla «antes → ahora» (Día 19 → Día 20)
 
@@ -505,6 +616,12 @@ Con nginx arrancado, las cinco líneas salen `OK` y el código es `0`. **Son dos
 | `FALLO Disco` **siempre**, en una máquina que parece bien | El disco está por encima del umbral de verdad (el mío estaba al 84 % con umbral 80) | `df -h` y `du -xh / --max-depth=1 \| sort -rh \| head` para ver qué ocupa; o subir el umbral con `-d` si es lo esperado |
 | `Carga (5 min): 0%` aunque la máquina está ocupada | La carga de **5 minutos** promedia y tarda en enterarse de un pico reciente | `uptime` (muestra 1, 5 y 15 minutos) y `top` para ver quién consume ahora |
 | Los `FALLO` desaparecen al guardar el informe con `./healthcheck.sh > informe.txt` | Los `FALLO` se estaban escribiendo por el canal de errores (`>&2`) y la redirección `>` solo guarda la salida normal | Que solo los mensajes de **error de uso** y de «No pude medir…» lleven `>&2`; probar con `./healthcheck.sh 2>/dev/null` |
+| `Ejecútame con sudo: sudo ./provision.sh` y código `2` | El script se ejecutó sin ser root (`$EUID` no es `0`) y se niega a tocar nada | Ejecutarlo con `sudo ./provision.sh` |
+| `nginx -t` da error y el script se para (no llega al `reload`) | El archivo del sitio tiene un error de sintaxis (a mí me faltaba un `;`). `set -e` para antes del `reload`: **nginx sigue con la configuración anterior**, pero **el archivo roto queda en disco**: si se reiniciara nginx ahora, podría no arrancar | Leer el mensaje de `nginx -t` (dice archivo y línea), arreglar esa línea **en el script** y ejecutarlo otra vez: reescribe el archivo y lo repara |
+| `curl` da `200`, pero la página no es la mía (por ejemplo, `Hello, World!`) | nginx no reconoce el nombre del sitio y contesta con su **sitio por defecto** | `curl -s -H 'Host: provision.local' http://127.0.0.1/` (sin `-I`, para ver el cuerpo), `ls -l /etc/nginx/sites-enabled` y el `server_name` del archivo del sitio |
+| `El sitio no contesta` y código `1` | Todo lo anterior salió bien, pero al final `curl` no recibió una respuesta correcta de nginx | `systemctl status nginx`, `curl -sI -H 'Host: provision.local' http://127.0.0.1/` y los últimos mensajes de nginx con `journalctl -u nginx -n 20` |
+| `curl -sI ...` **no escribe nada** y `echo $?` da `0` | Nadie escucha en el puerto 80 (nginx parado). Con `-s` `curl` no enseña el error, y el `0` es el de `head` (la **última** orden de la tubería), no el de `curl` | `systemctl status nginx`; para ver el código de `curl`, ejecutarlo **sin** `\| head` y mirar `echo $?` (sale `7`: no pudo conectar) |
+| `ERROR: Bad port` al escribir una regla de `ufw` a mano | Puse el protocolo antes del puerto (`tcp/22`) | El puerto va primero: `22/tcp` |
 
 
 ## Límites
@@ -529,5 +646,21 @@ Con nginx arrancado, las cinco líneas salen `OK` y el código es `0`. **Son dos
 - **`int()` corta, no redondea** (`34,96` → `34`): el porcentaje puede salir 1 punto por debajo de lo que sale a mano. Con umbrales redondos no importa.
 - **Con el umbral por defecto (80) mi disco raíz siempre da `FALLO`** (está al 84 %): el script no sabe que es «normal» en mi máquina.
 - **Si `df`, `nproc` o `ss` no existen o cambian de formato**, las medidas pueden salir mal sin avisar: el script escribe `MemAvailable` y la columna de `ss` tal como salen en Ubuntu 24.04.
+- **`provision.sh` prepara una sola máquina y solo sé ejecutarlo a mano.** Todo lo que no es «esta máquina, ahora» se queda fuera:
+
+| Situación | Qué hace mi script | Qué haría falta |
+|---|---|---|
+| Quiero lo mismo en una máquina **sin `apt`** (por ejemplo, Fedora o Alpine) | Falla en `apt-get`, porque solo conozco Ubuntu y Debian | Que el paso de «instalar un paquete» no dependiera del gestor concreto: que la herramienta supiera instalarlo en cada sistema |
+| Quiero preparar **diez** máquinas a la vez | Tengo que copiar el script y ejecutarlo **a mano en cada una**, una tras otra | Una lista de máquinas y algo que se conecte a todas y ejecute los pasos por mí |
+| Alguien **cambia a mano** el archivo del sitio y lanzo el script | Lo **pisa**: `>` sustituye el archivo entero, así que se pierde el cambio sin avisar | Poder ver **qué ha cambiado** y avisar antes de sobrescribir |
+| Quiero **quitar** el usuario o desactivar el sitio | No sé: el script solo **crea y asegura**; quitar algo de la lista no lo deshace | Describir **cómo debe quedar** la máquina («este usuario no existe») y no solo una lista de pasos |
+| Quiero que `despliegue` **entre por SSH con clave** | No lo hago: crea el usuario, pero sin clave ni carpeta `.ssh` | Un paso más que copie la clave pública (mirando antes, para no duplicarla) |
+| Quiero saber **qué hará** el script **antes** de ejecutarlo | No puedo: no tiene modo de simulación, **actúa de verdad** desde la primera línea | Tendría que existir algo que **calcule la diferencia** entre cómo está la máquina y cómo debe quedar, y la enseñe **sin tocar nada** |
+
+- **Nunca lo he probado en una máquina nueva de verdad.** En `devops-lab2` `nginx`, `curl` y `ufw` ya estaban de otros días: la rama de «instalar desde cero» no la he visto funcionar. Esa prueba es el Día 27.
+- **La comprobación final solo mira que `nginx` conteste bien, no que sea mi página.** Si la configuración cayera en el sitio por defecto, el `curl` final daría el mismo `200`. Una comprobación más exacta miraría que el cuerpo contenga `Provisionado con provision.sh`.
+- **Asume que entro por SSH por el puerto 22.** Si en otra máquina el SSH usa otro puerto, `ufw --force enable` con solo el 22 y el 80 abiertos **me dejaría fuera**. Y cualquier otro servicio (por ejemplo, uno en el 8080) quedaría bloqueado.
+- **`ufw` repite `Default incoming policy changed to 'deny'` aunque no cambie nada**: es solo texto, pero hace que la salida no sea idéntica entre máquinas con distintas políticas previas.
+
 
 

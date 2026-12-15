@@ -128,7 +128,7 @@ fi
 # ── RESUMEN ──
 echo ""
 if [[ $problemas -gt 0 ]]; then
-    echo "Resultado: $problemas problema(s)" >&2;
+    echo "Resultado: $problemas problema(s)"
     exit 1
 
     else
