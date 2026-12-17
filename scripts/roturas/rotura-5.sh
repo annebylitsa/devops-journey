@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotura-5.sh · crea un disco de prueba y lo deja casi lleno · romper y deshacer · códigos de salida: 0 hecho, 1 no existe la interfaz, 2 no eres root o argumento no válido
+# rotura-5.sh · cambia el dns a la interfaz · romper y deshacer · códigos de salida: 0 hecho, 1 no existe la interfaz, 2 no eres root o argumento no válido
 set -euo pipefail
 
 # 1 · REGLAS Y VARIABLES

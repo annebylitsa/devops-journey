@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotura-4.sh · crea un disco de prueba y lo deja casi lleno · romper y deshacer · códigos de salida: 0 hecho, 1 ufw apagado, 2 no eres root o argumento no válido
+# rotura-4.sh · elimina las reglas 22/tcp y 80/tcp de ufw · romper y deshacer · códigos de salida: 0 hecho, 1 ufw apagado, 2 no eres root o argumento no válido
 set -euo pipefail
 
 # 1 · REGLAS Y VARIABLES

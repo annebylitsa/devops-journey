@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotura-3.sh · crea un disco de prueba y lo deja casi lleno · romper y deshacer · códigos de salida: 0 hecho, 1 no existe la carpeta, 2 no eres root o argumento no válido
+# rotura-3.sh · cambia los permisos de una carpeta/web · romper y deshacer · códigos de salida: 0 hecho, 1 no existe la carpeta, 2 no eres root o argumento no válido
 set -euo pipefail
 
 # 1 · REGLAS Y VARIABLES
