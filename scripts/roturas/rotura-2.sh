@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotura-2.sh · crea un disco de prueba y lo deja casi lleno · romper y deshacer · códigos de salida: 0 hecho, 2 no eres root o argumento no válido
+# rotura-2.sh · para y enciende nginx · romper y deshacer · códigos de salida: 0 hecho, 2 no eres root o argumento no válido
 set -euo pipefail
 
 # 1 · REGLAS Y VARIABLES
