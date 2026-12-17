@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sorteo.sh · qué hace · sudo ./sorteo.sh, desde la carpeta de las roturas · códigos: 0 algo roto, 1 la rotura elegida no se pudo aplicar, 2 no eres root
+# sorteo.sh · ejecuta un script de rotura al azar · sudo ./sorteo.sh, desde la carpeta de las roturas · códigos: 0 algo roto, 1 la rotura elegida no se pudo aplicar, 2 no eres root
 set -euo pipefail
 
 # 1 · PROGRAMA PRINCIPAL

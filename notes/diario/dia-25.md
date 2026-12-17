@@ -11,7 +11,7 @@
 ## Práctica
 - Dejé `devops-lab2` bien con `provision.sh`, hice una *snapshot* (`antes-roturas`) y escribí **seis scripts** (`rotura-1.sh` a `rotura-6.sh`) que rompen la máquina de seis formas: un disco de prueba que se llena, nginx parado, permisos de la web mal puestos (403), el puerto 80 cerrado en `ufw`, el DNS roto y dos procesos que se comen la CPU. Cada uno se **deshace** con `--deshacer` y se puede lanzar **dos veces seguidas** sin error. Los probé cada uno con una predicción antes y con la salida «rota» y «arreglada» después.
 - Monté el script `sorteo.sh` que rompe una al azar sin decir cuál y `reparar-todo.sh` las deshace todas.
-- Cierre: `shellcheck rotura-*.sh` sin avisos y con código `0`. Deshice las seis y rehice la tabla de partida, que tuvo resultados iguales a expeción del `load average` que subió un poco pero realmente es lo normal dadas las prácticas.
+- Cierre: `shellcheck rotura-*.sh` sin avisos y con código `0`. Deshice las seis y rehice la tabla de partida, que tuvo resultados iguales a excepeción del `load average` que subió un poco pero realmente es lo normal dadas las prácticas.
 
 ## Errores y cómo los resolví
 - Se me olvidó la `/` al principio de `/var/tmp/...` y dio «directorio inexistente». La puse en el script.
