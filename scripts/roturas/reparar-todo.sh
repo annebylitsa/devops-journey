@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # reparar-todo.sh · lanza --deshacer en todos los scripts de rotura · salidas: 0 éxito y 2 si no se lanza con sudo
+set -euo pipefail
 
 # 1 · PROGRAMA PRINCIPAL
 if [[ $EUID -ne 0 ]]; then
