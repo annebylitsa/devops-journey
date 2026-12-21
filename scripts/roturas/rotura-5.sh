@@ -30,7 +30,7 @@ romper () {
 deshacer () {
     resolvectl revert "$interfaz"
     resolvectl flush-caches
-    echo "Rotura 5 aplicada"
+    echo "Rotura 5 deshecha"
 }
 
 # 3 · PROGRAMA PRINCIPAL

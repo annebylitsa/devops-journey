@@ -107,13 +107,14 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
     **Un dato de mi máquina**: el disco raíz de `devops-lab` está al **84 %**, así que con el umbral por defecto (80) el chequeo **siempre** marca `FALLO` en el disco. Lo dejo así a propósito y lo apunto: para esa máquina haría falta limpiar el disco o subir el umbral (`-d 90`).
 
 9. **`provision.sh`**
-    **Qué hace**: deja una máquina Ubuntu **preparada de la misma manera cada vez que se ejecuta**: se puede lanzar una vez o diez y el resultado es el mismo (es *idempotente*). Hace seis cosas, en este orden: (1) crea el usuario `despliegue` **si no existe**; (2) instala `nginx` y `curl`; (3) crea la carpeta `/var/www/provision` con una página `index.html` y se la da a `despliegue`; (4) escribe el sitio de nginx `provision.local`, lo enciende con un enlace en `sites-enabled`, comprueba la sintaxis (`nginx -t`) y aplica el cambio con `reload`; (5) configura el cortafuegos `ufw`: entrante denegado, saliente permitido y abiertos el 22 y el 80; (6) comprueba al final con `curl` que el sitio contesta. Cada paso escribe una línea que empieza por `CREADO`, `YA ESTABA` o `ASEGURADO`.
+    **Qué hace**: deja una máquina Ubuntu **preparada de la misma manera cada vez que se ejecuta**: se puede lanzar una vez o diez y el resultado es el mismo (es *idempotente*). Antes de cambiar nada comprueba dos cosas: que se ejecuta como root y que **mi clave SSH está autorizada** (`/home/$SUDO_USER/.ssh/authorized_keys` existe y no está vacío); si falta la clave, sale sin tocar nada, para no cerrar la contraseña y quedarme fuera. Después hace ocho cosas, en este orden: (1) crea el usuario `despliegue` **si no existe**; (2) instala `nginx` y `curl`; (3) crea la carpeta `/var/www/provision` con una página `index.html` y se la da a `despliegue`; (4) escribe el sitio de nginx `provision.local`, lo enciende con un enlace en `sites-enabled`, comprueba la sintaxis (`nginx -t`) y aplica el cambio con `reload`; (5) configura el cortafuegos `ufw`: entrante denegado, saliente permitido y abiertos el 22 y el 80; (6) deja **SSH solo con clave**: escribe `/etc/ssh/sshd_config.d/00-endurecer.conf` (sin contraseña, sin root), comprueba la configuración con `sshd -t` y la aplica con `reload`; (7) programa **una copia de la web cada noche**: crea `/var/backups/provision` para `despliegue`, copia `backup.sh` a `/usr/local/bin/`, escribe `copia-web.service` y `copia-web.timer` (todos los días a las 3:00, guarda las 7 últimas copias) y enciende el timer; (8) comprueba al final con `curl` que el sitio contesta **con mi página** y que el timer está activo. Cada paso escribe una línea que empieza por `CREADO`, `YA ESTABA` o `ASEGURADO`.
 
-    **Cómo se usa**: sin opciones y **como root**: `sudo ./provision.sh`. Se puede ejecutar las veces que haga falta.
+    **Cómo se usa**: sin opciones y **con `sudo`** (no entrando como root, porque necesita saber quién lo lanza para encontrar la clave): `sudo ./provision.sh`. Se puede ejecutar las veces que haga falta. Necesita `backup.sh` en la misma carpeta, porque lo copia desde ahí.
 
     - Ejemplo: `sudo ./provision.sh` · y, para guardar lo que escribe: `sudo ./provision.sh > ~/informe.txt 2>&1`
+    - Uso desde una VM vacía: ver [`proyecto-final/README.md`](../proyecto-final/README.md).
 
-    **Códigos de salida**: `0` si todo quedó en su sitio, `1` si al final el sitio no contesta y `2` si no se ejecuta como root (escribe `Ejecútame con sudo: sudo ./provision.sh`).
+    **Códigos de salida**: `0` si todo quedó en su sitio, `1` si al final el sitio no contesta con mi página o el timer de copias no está activo, `2` si no se ejecuta como root (escribe `Ejecútame con sudo: sudo ./provision.sh`) y `3` si no encuentra mi clave SSH (no toca nada).
 
     **Por qué se puede repetir sin problema**: no uso ningún comando que falle o duplique algo la segunda vez, o, si lo uso, miro antes:
 
@@ -124,14 +125,18 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
     | Carpeta y página | `mkdir -p`, `>` (sustituye el archivo entero) y `chown -R` | Queda igual |
     | Sitio de nginx | `>` para escribir el archivo y `ln -sfn` para el enlace (con `ln -s` daría error `File exists`) | Queda igual; `nginx -t` y `reload` se repiten sin efecto |
     | Cortafuegos | `ufw default ...`, `ufw allow 22/tcp`, `ufw allow 80/tcp` y `ufw --force enable` | `ufw` escribe `Skipping adding existing rule` en las reglas que ya existían |
+    | SSH solo con clave | `printf ... >` escribe el archivo entero; `sshd -t` y `systemctl reload ssh` | Queda igual; el `reload` se repite sin efecto |
+    | Copias | `mkdir -p`, `cp` (sobrescribe), `>` para las dos unidades, `daemon-reload` y `enable --now` | Queda igual; el timer sigue activo |
 
     **Por qué lo escribí así**:
     - **`apt-get` y no `apt`**: `apt` es para usarlo a mano y no garantiza que su salida o su comportamiento sean los mismos entre versiones; `apt-get` mantiene la compatibilidad, que es lo que quiero en un script.
     - **`>` y no `>>`** para el archivo del sitio: con `>>` el bloque `server { ... }` se duplicaría en cada ejecución y nginx daría error.
-    - **`set -euo pipefail`**: si `nginx -t` falla, el script se **para antes del `reload`** y nginx sigue con la configuración que ya tenía cargada.
+    - **`set -euo pipefail`**: si `nginx -t` falla, el script se **para antes del `reload`** y nginx sigue con la configuración que ya tenía cargada. Lo mismo con `sshd -t` antes del `reload` de SSH.
     - **El 22 se abre antes de `ufw --force enable`**: si se activa el cortafuegos sin la regla del 22, se cierra la sesión SSH desde la que estoy trabajando y no puedo volver a entrar. **`--force`** evita la pregunta `y/n`, que un script no puede contestar. Y **antes de cerrar la sesión vieja abro una nueva** para comprobar que entra.
-
-
+    - **La clave se comprueba al principio**, no justo antes de cerrar la contraseña: si falta, el script sale sin haber cambiado nada y la máquina no se queda a medias.
+    - **`$SUDO_USER` y no `~`**: con `sudo`, `~` es `/root`; la clave está en la carpeta del usuario que lanzó el script, y su nombre está en `$SUDO_USER`.
+    - **El archivo de SSH empieza por `00-`**: en `sshd_config.d/` se leen por orden y, para cada opción, **gana el primero** que la dice; así gana a cualquier otro archivo de esa carpeta que diga lo contrario.
+    - **`copia-web.timer` y no la ruta** en la comprobación final: `systemctl` busca las unidades por su nombre; con la ruta del archivo buscaría otra cosa y contestaría siempre «no activo».
 ## Cómo se comprueba
 
 Para comprobar con ShellCheck todos los scripts dentro del directorio, ejecuto el siguiente comando desde `~/devops-journey`:

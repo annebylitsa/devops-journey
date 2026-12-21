@@ -11,7 +11,6 @@
 ## Práctica
 - Escribí `sorteo.sh` **sin repetir averías** (registro en `/var/tmp/sorteo-hechas.txt`, `while grep -qx`, `touch`, `wc -l <`).
 - Diagnostiqué **seis averías a ciegas** y las arreglé a mano con un solo cambio (DNS, permisos de la carpeta de la web, `ufw`, disco de prueba lleno, nginx parado, dos procesos `yes`) y escribí **seis informes** en `notes/incidentes/`.
-- **Cierre:** *(pendiente: pega aquí la salida de `sort -n /var/tmp/sorteo-hechas.txt | tr '\n' ' '`, el código del séptimo sorteo y el resultado de `shellcheck`, sin IPs)*.
 - **Respuesta al «Hecho cuando»:** hay seis informes de incidente subidos al repo, cada uno con sus seis partes; `notes/incidentes/README.md` con el resumen y mi lista de «qué añadir al monitor».
 
 ## Errores y cómo los resolví

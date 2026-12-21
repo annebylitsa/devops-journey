@@ -26,3 +26,4 @@ Ejecuté `sudo ufw allow 80/tcp` para añadir la regla, confirmé con `sudo ufw 
 ## 6 · Cómo evitarlo
 **Detectar**: un `nc -zv -w 3 IP_DE_LAB2 80` periódico desde `lab` que avise de la regla borrada, de un cambio de política o de cualquier otra cosa. `healthcheck.sh` puede comprobar si hay alguien escuchando en ese puerto o no, pero eso no demuestra que el cortafuegos no impide la conexión, por lo que este chequeo debe hacerse desde otra máquina.
 **Mitigar**: apuntar `sudo ufw allow 80/tcp` en un runbook.
+**Prevenir**: limitar quien puede cambiar las normas de `ufw` y que acciones como esta queden documentadas y avisadas.

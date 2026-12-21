@@ -25,3 +25,4 @@ Ejecuté `sudo ./rotura-5.sh --deshacer` para revertir el cambio. Sin embargo, e
 ## 6 · Cómo evitarlo
 **Detectar**: un chequeo que resuelva un nombre conocida y avise si falla. `healthcheck.sh` no la habría visto, sólo mira: disco, memoria, carga, un servicio y un puerto, así que haría falta anadirle ese chequeo.
 **Mitigar**: apuntar `resolvectl revert ens18` en un runbook.
+**Prevenir**: limitar quien puede cambiar el DNS de la máquina y que acciones como esta queden documentadas y avisadas.
