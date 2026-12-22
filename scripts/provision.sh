@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# provision.sh · deja una VM Ubuntu con un usuario, nginx y curl, el cortafuegos y un sitio web propio. SSH solo con clave y hace copias diarias de la web.
+# provision.sh · deja una VM Ubuntu con un usuario, nginx y curl, el cortafuegos y un sitio web propio. SSH solo con clave y hace copias diarias de la web. Vigila la máquina cada 5 minutos.
 # Uso: sudo ./provision.sh
 # Códigos de salida: 0 todo en su sitio · 1 algo no funciona al final · 2 no eres root · 3 no hay clave SSH (no cierro la contraseña)
 set -euo pipefail
@@ -18,6 +18,13 @@ script_copias="$(dirname "$0")/backup.sh"
 carpeta_copias="/var/backups/provision"
 servicio_copias="/etc/systemd/system/copia-web.service"
 timer_copias="/etc/systemd/system/copia-web.timer"
+
+# Ampliación variables Día 28
+script_salud="$(dirname "$0")/healthcheck.sh"
+carpeta_alertas="/var/log/salud"
+servicio_salud="/etc/systemd/system/salud.service"
+timer_salud="/etc/systemd/system/salud.timer"
+rotacion_salud="/etc/logrotate.d/salud"
 
 # 2 · FUNCIONES
 creado() { echo "CREADO      $1"; }
@@ -109,7 +116,38 @@ systemctl daemon-reload
 systemctl enable --now copia-web.timer
 asegurado "servicio de copias de seguridad creado y habilitado"
 
-# 12 · ÚLTIMA COMPROBACIÓN
+# 12 · VIGILANCIA
+mkdir -p "$carpeta_alertas"
+cp "$script_salud" /usr/local/bin/healthcheck.sh && chmod 755 /usr/local/bin/healthcheck.sh
+
+echo "[Unit]
+Description=Chequeo de salud del servidor (puesto por provision.sh)
+
+[Service]
+Type=oneshot
+User=$usuario
+ExecStart=/usr/local/bin/healthcheck.sh -s nginx -p 80 -c 70 -a $carpeta_alertas/alertas.log" > "$servicio_salud"
+
+echo "[Unit]
+Description=Lanza salud.service cada 5 minutos
+
+[Timer]
+OnCalendar=*:0/5
+
+[Install]
+WantedBy=timers.target" > "$timer_salud"
+
+echo "$carpeta_alertas/alertas.log {
+rotate 2
+missingok
+notifyempty
+create 0640 }" > "$rotacion_salud"
+
+systemctl daemon-reload 
+systemctl enable --now salud.timer
+asegurado "chequeo de salud cada 5 minutos, con alertas en $carpeta_alertas/alertas_log"
+
+# 13 · ÚLTIMA COMPROBACIÓN
 if curl -sf -H "Host: $nombre_web" http://127.0.0.1/ | grep -q 'Provisionado' ; then
     asegurado "el sitio contesta con mi página"
 else
@@ -122,4 +160,11 @@ if ! systemctl is-active --quiet copia-web.timer; then
     exit 1
 else
     asegurado "timer de copias activo"
+fi
+
+if ! systemctl is-active --quiet salud.timer; then
+    echo "Timer desactivado" >&2
+    exit 1
+else
+    asegurado "timer de salud activo"
 fi
