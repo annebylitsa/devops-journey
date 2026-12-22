@@ -125,7 +125,6 @@ Description=Chequeo de salud del servidor (puesto por provision.sh)
 
 [Service]
 Type=oneshot
-User=$usuario
 ExecStart=/usr/local/bin/healthcheck.sh -s nginx -p 80 -c 70 -a $carpeta_alertas/alertas.log" > "$servicio_salud"
 
 echo "[Unit]
@@ -138,10 +137,13 @@ OnCalendar=*:0/5
 WantedBy=timers.target" > "$timer_salud"
 
 echo "$carpeta_alertas/alertas.log {
-rotate 2
-missingok
-notifyempty
-create 0640 }" > "$rotacion_salud"
+    weekly
+    rotate 4
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root adm }" > "$rotacion_salud"
 
 systemctl daemon-reload 
 systemctl enable --now salud.timer
