@@ -19,6 +19,7 @@ Diario de mi cambio de carrera de UX/UI a DevOps/Cloud
 - Fase 5: Kubernetes
 
 ## Estructura del repo
-- notes/: mis apuntes
-- labs/: laboratorios y documentación
-- scripts/: scripts que voy escribiendo
+- `proyecto-final/`: el proyecto final de la Fase 1: un servidor que se crea con una orden, se vigila solo y tiene su runbook (empieza por su [README](proyecto-final/README.md))
+- `scripts/`: los scripts de Bash que voy escribiendo, con su [README](scripts/README.md) (qué hace cada uno, cómo se usa y cómo lo comprobé). Dentro, `scripts/roturas/`: los scripts que rompen `devops-lab2` a propósito para practicar diagnósticos
+- `labs/`: laboratorios y documentación (montar una VM, nginx, systemd, el cortafuegos…)
+- `notes/`: mis apuntes. Dentro, `notes/incidentes/`: seis averías diagnosticadas a ciegas, con su informe; y `notes/diario/`: lo que hice cada día

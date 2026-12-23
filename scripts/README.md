@@ -7,6 +7,8 @@
 
 También hay un script que **protege datos**: `backup.sh` hace una copia comprimida con fecha, la **verifica** y **solo entonces borra las más viejas**, y lo lanza un *timer* de systemd.
 
+Y uno que **vigila**: `healthcheck.sh`, lanzado cada 5 minutos por otro *timer* en `devops-lab2`, mira la salud de la máquina y apunta cada fallo con fecha en un archivo.
+
 
 ## Qué hay
 
@@ -78,43 +80,49 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
     **Por qué cuenta con `awk` y no con `grep -c`**: con `set -e`, `grep -c` **sale con 1 cuando no encuentra nada** y mataría el script en silencio en un log sin 404. `awk` sale con `0` aunque no case nada, y `n + 0` escribe un `0` en lugar de una línea vacía.
 
 8. **`healthcheck.sh`**
-    **Qué hace**: hace **cinco comprobaciones de salud** de la máquina y escribe una línea `OK` o `FALLO` por cada una: disco usado, memoria usada, carga de la CPU, un servicio activo y un puerto escuchando. Al final escribe cuántos problemas hay. **Mide y avisa; no arregla nada.**
+    **Qué hace**: hace **siete comprobaciones de salud** de la máquina y escribe una línea `OK` o `FALLO` por cada una: disco usado (**de cada disco montado**), memoria usada, carga de la CPU, un servicio activo, un puerto escuchando, que **se resuelvan los nombres** (DNS) y que **mi web conteste con mi página**. Al final escribe cuántos problemas hay. Con `-a`, además apunta cada `FALLO` en un archivo, con fecha y máquina. **Mide y avisa; no arregla nada.**
 
-    **Cómo se usa**: con seis opciones, todas opcionales, y `-h`: `-d N` (% de disco usado a partir del cual falla; por defecto `80`), `-m N` (% de memoria usada; por defecto `80`), `-c N` (carga de 5 minutos como % de los núcleos; por defecto `100`), `-r RUTA` (disco o carpeta a medir; por defecto `/`), `-s NOMBRE` (servicio que debe estar activo; por defecto `ssh`), `-p N` (puerto que debe estar escuchando; por defecto `22`) y `-h` (muestra la ayuda). El orden de las opciones no importa.
+    **Cómo se usa**: con siete opciones, todas opcionales, y `-h`: `-d N` (% de disco usado a partir del cual falla; por defecto `80`), `-m N` (% de memoria usada; por defecto `80`), `-c N` (carga de 5 minutos como % de los núcleos; por defecto `100`), `-r RUTA` (disco o carpeta a medir; por defecto, **todos los discos montados**), `-s NOMBRE` (servicio que debe estar activo; por defecto `ssh`), `-p N` (puerto que debe estar escuchando; por defecto `22`), `-a ARCHIVO` (archivo donde apuntar los fallos; por defecto, ninguno) y `-h` (muestra la ayuda). El orden de las opciones no importa.
 
-    - Ejemplos: `./healthcheck.sh` · `./healthcheck.sh -s nginx -p 80` · `./healthcheck.sh -d 99 -m 1`
+    - Ejemplos: `./healthcheck.sh` · `./healthcheck.sh -s nginx -p 80` · `./healthcheck.sh -d 99 -m 1` · `./healthcheck.sh -r /boot` · `sudo ./healthcheck.sh -s nginx -p 80 -c 70 -a /var/log/salud/alertas.log`
+    - **En `devops-lab2` lo lanza `salud.timer` cada 5 minutos** (lo pone `provision.sh`): cómo leer lo que dice y qué hacer con cada fallo, en [`proyecto-final/runbook.md`](../proyecto-final/runbook.md).
 
-    **Códigos de salida**: `0` si todo está bien (o con `-h`), `1` si alguna comprobación falla, `2` si se usa mal (opción desconocida o un valor que no es un número entero) y `3` si no pudo medir algo (por ejemplo, la ruta de `-r` no existe).
+    **Códigos de salida**: `0` si todo está bien (o con `-h`), `1` si alguna comprobación falla, `2` si se usa mal (opción desconocida o un valor que no es un número entero) y `3` si no pudo medir algo (por ejemplo, la ruta de `-r` no existe, o no pudo sacar la lista de los discos).
 
     **Cómo mide cada cosa**:
-    - **Disco**: `df --output=pcent` sobre la ruta, quedándome solo con las cifras.
+    - **Discos**: primero saco la lista de los discos montados con `df --output=target -x tmpfs -x devtmpfs -x squashfs | tail -n +2`, y después, con un `for`, `df --output=pcent` sobre cada uno, quedándome solo con las cifras. Quito `tmpfs` y `devtmpfs` porque viven en la memoria (no son discos) y `squashfs` porque son paquetes *snap* montados de solo lectura, siempre al 100 %. `tail -n +2` quita la cabecera `Mounted on`. Así sirve en máquinas con discos distintos sin cambiar el script.
     - **Memoria**: de `/proc/meminfo`, `(MemTotal - MemAvailable) * 100 / MemTotal`. Uso `MemAvailable` y **no** `MemFree` porque Linux usa la memoria «libre» como caché y la devuelve al instante cuando un programa la necesita: `MemFree` casi siempre parece estar a punto de acabarse y no pasa nada.
     - **Carga**: el campo de 5 minutos de `/proc/loadavg`, multiplicado por 100 y dividido entre el número de núcleos (`nproc`). Así la carga sale como **% de lo que cabe**: `2.00` es el 50 % de una máquina de 4 núcleos y el 200 % de una de 1.
     - **Servicio**: `systemctl is-active --quiet NOMBRE` (no escribe nada: solo contesta con el código).
     - **Puerto**: `ss -tln | grep -q ":PUERTO "`. **El espacio del final es importante**: sin él, `:80` también casaría con `:8080`.
+    - **Nombres (DNS)**: `getent ahosts github.com > /dev/null`. Solo miro el código: `0` si encuentra el nombre, `2` si no.
+    - **Mi web**: `curl -s --connect-timeout 5 -H "Host: provision.local" http://127.0.0.1/ | grep -q "Provisionado"`. **Un `200` no prueba que sea mi página**: si nginx no reconoce el nombre, contesta con su sitio por defecto y también da `200`. Por eso busco un texto de mi página. `--connect-timeout 5` hace que no se quede esperando si nadie contesta.
+    - **Alertas (`-a`)**: cada `FALLO` añade al final del archivo (`>>`) una línea con `date '+%F %T'`, `hostname`, `FALLO` y el texto. Los `OK` no se apuntan: el archivo solo tiene lo que ha ido mal. El archivo no existe hasta el primer fallo.
     - **Decimales**: Bash solo entiende enteros (`[[ 0.52 -ge 1 ]]` da error), así que `awk` convierte `0.52` en `52` con `int()` y Bash divide con `$(( ))`.
 
     **Umbrales por defecto y por qué los elegí**:
 
     | Qué mide | Por defecto | Por qué ese valor | Cómo lo cambio |
     |---|---|---|---|
-    | Disco usado | `80` % | El mismo que `alerta-disco.sh`: deja margen para actuar antes de que se llene, y con el disco lleno casi todo empieza a fallar | `-d N` (y `-r RUTA` para otro disco) |
+    | Disco usado | `80` % | El mismo que `alerta-disco.sh`: deja margen para actuar antes de que se llene, y con el disco lleno casi todo empieza a fallar | `-d N` (y `-r RUTA` para medir un solo disco o carpeta) |
     | Memoria usada | `80` % | La lectura de «Linux ate my RAM» dice que hay que preocuparse cuando `available` baja del 20 %: eso es un 80 % usado | `-m N` |
     | Carga (5 min) | `100` % de los núcleos | `100` % es «todos los núcleos ocupados»: a partir de ahí ya hay procesos esperando CPU. La lectura de Scout dice que `0.70` (70 %) es «investígalo»; elegí 100 para no tener falsas alarmas, y se puede bajar con `-c 70` | `-c N` |
     | Servicio activo | `ssh` | Es el servicio que me deja entrar en la máquina: si está parado, la pierdo | `-s NOMBRE` |
     | Puerto escuchando | `22` | Es el puerto de `ssh`; va con el servicio de arriba | `-p N` |
+    | Nombre que debe resolverse | `github.com` | Es de donde la máquina descarga el repo: si no se resuelve, `git pull` tampoco funciona | En el script: la variable `nombre_dns` |
+    | Mi web | `provision.local`, con el texto `Provisionado` | Es el sitio que pone `provision.sh` | En el script: las variables `web` y `texto_web` |
 
-    **Un dato de mi máquina**: el disco raíz de `devops-lab` está al **84 %**, así que con el umbral por defecto (80) el chequeo **siempre** marca `FALLO` en el disco. Lo dejo así a propósito y lo apunto: para esa máquina haría falta limpiar el disco o subir el umbral (`-d 90`).
+    **Un dato de mi máquina**: el disco raíz de `devops-lab` estaba al **84 %** el Día 23 y al **81 %** el Día 28, así que con el umbral por defecto (80) el chequeo **siempre** marca `FALLO` en el disco. Lo dejo así a propósito y lo apunto: para esa máquina haría falta limpiar el disco o subir el umbral (`-d 90`).
 
 9. **`provision.sh`**
-    **Qué hace**: deja una máquina Ubuntu **preparada de la misma manera cada vez que se ejecuta**: se puede lanzar una vez o diez y el resultado es el mismo (es *idempotente*). Antes de cambiar nada comprueba dos cosas: que se ejecuta como root y que **mi clave SSH está autorizada** (`/home/$SUDO_USER/.ssh/authorized_keys` existe y no está vacío); si falta la clave, sale sin tocar nada, para no cerrar la contraseña y quedarme fuera. Después hace ocho cosas, en este orden: (1) crea el usuario `despliegue` **si no existe**; (2) instala `nginx` y `curl`; (3) crea la carpeta `/var/www/provision` con una página `index.html` y se la da a `despliegue`; (4) escribe el sitio de nginx `provision.local`, lo enciende con un enlace en `sites-enabled`, comprueba la sintaxis (`nginx -t`) y aplica el cambio con `reload`; (5) configura el cortafuegos `ufw`: entrante denegado, saliente permitido y abiertos el 22 y el 80; (6) deja **SSH solo con clave**: escribe `/etc/ssh/sshd_config.d/00-endurecer.conf` (sin contraseña, sin root), comprueba la configuración con `sshd -t` y la aplica con `reload`; (7) programa **una copia de la web cada noche**: crea `/var/backups/provision` para `despliegue`, copia `backup.sh` a `/usr/local/bin/`, escribe `copia-web.service` y `copia-web.timer` (todos los días a las 3:00, guarda las 7 últimas copias) y enciende el timer; (8) comprueba al final con `curl` que el sitio contesta **con mi página** y que el timer está activo. Cada paso escribe una línea que empieza por `CREADO`, `YA ESTABA` o `ASEGURADO`.
+    **Qué hace**: deja una máquina Ubuntu **preparada de la misma manera cada vez que se ejecuta**: se puede lanzar una vez o diez y el resultado es el mismo (es *idempotente*). Antes de cambiar nada comprueba dos cosas: que se ejecuta como root y que **mi clave SSH está autorizada** (`/home/$SUDO_USER/.ssh/authorized_keys` existe y no está vacío); si falta la clave, sale sin tocar nada, para no cerrar la contraseña y quedarme fuera. Después hace nueve cosas, en este orden: (1) crea el usuario `despliegue` **si no existe**; (2) instala `nginx` y `curl`; (3) crea la carpeta `/var/www/provision` con una página `index.html` y se la da a `despliegue`; (4) escribe el sitio de nginx `provision.local`, lo enciende con un enlace en `sites-enabled`, comprueba la sintaxis (`nginx -t`) y aplica el cambio con `reload`; (5) configura el cortafuegos `ufw`: entrante denegado, saliente permitido y abiertos el 22 y el 80; (6) deja **SSH solo con clave**: escribe `/etc/ssh/sshd_config.d/00-endurecer.conf` (sin contraseña, sin root), comprueba la configuración con `sshd -t` y la aplica con `reload`; (7) programa **una copia de la web cada noche**: crea `/var/backups/provision` para `despliegue`, copia `backup.sh` a `/usr/local/bin/`, escribe `copia-web.service` y `copia-web.timer` (todos los días a las 3:00, guarda las 7 últimas copias) y enciende el timer; (8) deja la máquina **vigilada**: crea `/var/log/salud`, copia `healthcheck.sh` a `/usr/local/bin/`, escribe `salud.service` (lanza el chequeo con `-s nginx -p 80 -c 70 -a /var/log/salud/alertas.log`) y `salud.timer` (cada 5 minutos), escribe la rotación semanal de las alertas en `/etc/logrotate.d/salud` (guarda 4 semanas, comprimidas) y enciende el timer; (9) comprueba al final con `curl` que el sitio contesta **con mi página** y que **los dos timers** (copias y chequeo) están activos. Cada paso escribe una línea que empieza por `CREADO`, `YA ESTABA` o `ASEGURADO`.
 
-    **Cómo se usa**: sin opciones y **con `sudo`** (no entrando como root, porque necesita saber quién lo lanza para encontrar la clave): `sudo ./provision.sh`. Se puede ejecutar las veces que haga falta. Necesita `backup.sh` en la misma carpeta, porque lo copia desde ahí.
+    **Cómo se usa**: sin opciones y **con `sudo`** (no entrando como root, porque necesita saber quién lo lanza para encontrar la clave): `sudo ./provision.sh`. Se puede ejecutar las veces que haga falta. Necesita `backup.sh` y `healthcheck.sh` en la misma carpeta, porque los copia desde ahí.
 
     - Ejemplo: `sudo ./provision.sh` · y, para guardar lo que escribe: `sudo ./provision.sh > ~/informe.txt 2>&1`
     - Uso desde una VM vacía: ver [`proyecto-final/README.md`](../proyecto-final/README.md).
 
-    **Códigos de salida**: `0` si todo quedó en su sitio, `1` si al final el sitio no contesta con mi página o el timer de copias no está activo, `2` si no se ejecuta como root (escribe `Ejecútame con sudo: sudo ./provision.sh`) y `3` si no encuentra mi clave SSH (no toca nada).
+    **Códigos de salida**: `0` si todo quedó en su sitio, `1` si al final el sitio no contesta con mi página o alguno de los dos timers (copias o chequeo) no está activo, `2` si no se ejecuta como root (escribe `Ejecútame con sudo: sudo ./provision.sh`) y `3` si no encuentra mi clave SSH (no toca nada).
 
     **Por qué se puede repetir sin problema**: no uso ningún comando que falle o duplique algo la segunda vez, o, si lo uso, miro antes:
 
@@ -127,6 +135,7 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
     | Cortafuegos | `ufw default ...`, `ufw allow 22/tcp`, `ufw allow 80/tcp` y `ufw --force enable` | `ufw` escribe `Skipping adding existing rule` en las reglas que ya existían |
     | SSH solo con clave | `printf ... >` escribe el archivo entero; `sshd -t` y `systemctl reload ssh` | Queda igual; el `reload` se repite sin efecto |
     | Copias | `mkdir -p`, `cp` (sobrescribe), `>` para las dos unidades, `daemon-reload` y `enable --now` | Queda igual; el timer sigue activo |
+    | Vigilancia | Lo mismo que las copias, y `>` también para el archivo de logrotate | Queda igual; el timer sigue activo y `alertas.log` **no se toca** (no lo escribe `provision.sh`, solo el chequeo) |
 
     **Por qué lo escribí así**:
     - **`apt-get` y no `apt`**: `apt` es para usarlo a mano y no garantiza que su salida o su comportamiento sean los mismos entre versiones; `apt-get` mantiene la compatibilidad, que es lo que quiero en un script.
@@ -137,6 +146,9 @@ También hay un script que **protege datos**: `backup.sh` hace una copia comprim
     - **`$SUDO_USER` y no `~`**: con `sudo`, `~` es `/root`; la clave está en la carpeta del usuario que lanzó el script, y su nombre está en `$SUDO_USER`.
     - **El archivo de SSH empieza por `00-`**: en `sshd_config.d/` se leen por orden y, para cada opción, **gana el primero** que la dice; así gana a cualquier otro archivo de esa carpeta que diga lo contrario.
     - **`copia-web.timer` y no la ruta** en la comprobación final: `systemctl` busca las unidades por su nombre; con la ruta del archivo buscaría otra cosa y contestaría siempre «no activo».
+    - **`salud.service` sin `User=`**, al contrario que `copia-web.service`: el chequeo tiene que escribir en `/var/log/salud`, que es de root. Con `User=despliegue` daba `Permission denied` al apuntar el primer fallo, y `set -e` cortaba el chequeo justo ahí.
+    - **`salud.timer` sin `Persistent=true`**, al contrario que el de las copias: si la máquina estuvo apagada, no hace falta recuperar los chequeos perdidos; el siguiente llega en 5 minutos como mucho.
+    - **La rotación con `delaycompress`**: el `.1` se queda sin comprimir una semana más, así se puede leer con `cat` y no hace falta `zcat` para la semana pasada.
 ## Cómo se comprueba
 
 Para comprobar con ShellCheck todos los scripts dentro del directorio, ejecuto el siguiente comando desde `~/devops-journey`:
@@ -539,6 +551,55 @@ To                         Action      From
 
 **ShellCheck** sobre los nueve scripts: sin avisos y código `0`.
 
+### **Caso 15:** la vigilancia en `devops-lab2`: que avise sola
+
+**a) Todo bien.** Lancé el chequeo a mano con el servicio, sin esperar al *timer*:
+
+```
+sudo systemctl start salud.service; echo $?
+0
+
+journalctl -u salud.service -n 14 --no-pager
+... healthcheck.sh[51367]: === Chequeo de salud de devops-lab2 · 2026-12-22 14:56 ===
+... healthcheck.sh[51367]: OK    Disco /: 53% (umbral 80%)
+... healthcheck.sh[51367]: OK    Disco /boot: 11% (umbral 80%)
+... healthcheck.sh[51367]: OK    Memoria: 12% usada (umbral 80%)
+... healthcheck.sh[51367]: OK    Carga (5 min): 0% de 2 núcleos (umbral 70%)
+... healthcheck.sh[51367]: OK    Servicio nginx: activo
+... healthcheck.sh[51367]: OK    Puerto 80: alguien escucha
+... healthcheck.sh[51367]: OK    Nombres: github.com se resuelve
+... healthcheck.sh[51367]: OK    Web provision.local: contesta con mi págna
+... healthcheck.sh[51367]: Resultado: todo bien
+
+ls -l /var/log/salud/
+total 0
+```
+
+**Dos discos** (`/` y `/boot`) sin decirle cuáles. Y **no hay `alertas.log`**: solo se crea con el primer fallo.
+
+**b) Una avería, y el *timer* sin ayuda.** Paré nginx con `sudo systemctl stop nginx` y **no lancé nada**: esperé al siguiente chequeo del *timer* (minuto acabado en 0 o en 5).
+
+```
+cat /var/log/salud/alertas.log
+2026-12-22 15:25:10 devops-lab2 FALLO Servicio nginx: no está activo
+2026-12-22 15:25:10 devops-lab2 FALLO Puerto 80: nadie escucha
+2026-12-22 15:25:10 devops-lab2 FALLO Web provision.local: no contesta con mi página
+```
+
+**Una sola avería, tres `FALLO`**: el servicio, el puerto y la web dependen de nginx. `systemctl --failed` listaba `salud.service` (el chequeo salió con `1`). Al arrancar nginx otra vez, el siguiente chequeo salió bien y `salud.service` **desapareció** de `--failed`; las líneas de antes **se quedaron** en el archivo: solo crece, lo vacía la rotación.
+
+**c) La rotación.** `sudo logrotate -f /etc/logrotate.d/salud` y después `sudo ls -l /var/log/salud/`:
+
+```
+$ sudo logrotate -f /etc/logrotate.d/salud
+
+$ sudo ls -l /var/log/salud
+total 56
+-rw-r----- 1 root adm      0 Dec 23 09:02 alertas.log
+-rw-r--r-- 1 root root 46209 Dec 23 09:01 alertas.log.1
+-rw-r--r-- 1 root root   155 Dec 22 15:25 alertas.log.2.gz
+```
+
 
 ### Tabla «antes → ahora» (Día 19 → Día 20)
 
@@ -627,6 +688,11 @@ To                         Action      From
 | `El sitio no contesta` y código `1` | Todo lo anterior salió bien, pero al final `curl` no recibió una respuesta correcta de nginx | `systemctl status nginx`, `curl -sI -H 'Host: provision.local' http://127.0.0.1/` y los últimos mensajes de nginx con `journalctl -u nginx -n 20` |
 | `curl -sI ...` **no escribe nada** y `echo $?` da `0` | Nadie escucha en el puerto 80 (nginx parado). Con `-s` `curl` no enseña el error, y el `0` es el de `head` (la **última** orden de la tubería), no el de `curl` | `systemctl status nginx`; para ver el código de `curl`, ejecutarlo **sin** `\| head` y mirar `echo $?` (sale `7`: no pudo conectar) |
 | `ERROR: Bad port` al escribir una regla de `ufw` a mano | Puse el protocolo antes del puerto (`tcp/22`) | El puerto va primero: `22/tcp` |
+| `No pude listar los discos` y código `3` (de `healthcheck.sh`) | `df --output=target …` falló al sacar la lista de los discos montados | `df --output=target -x tmpfs -x devtmpfs -x squashfs` a mano, para ver el error |
+| `FALLO Nombres: github.com no se resuelve` | La máquina no puede traducir nombres a direcciones (DNS) | `resolvectl status` (qué servidor DNS usa) y `getent ahosts example.com` |
+| `FALLO Web provision.local: no contesta con mi página` y el servicio y el puerto dan `OK` | nginx contesta, pero no con mi página: otro sitio, un `403` o falta el `index.html` | `curl -sI -H 'Host: provision.local' http://127.0.0.1/ \| head -n 1` y `ls -l /var/www/provision` |
+| `salud.service` en `systemctl --failed`, pero `alertas.log` no existe y `status` dice `…alertas.log… denied` | El chequeo no pudo **escribir** el archivo (*Permission denied*): `salud.service` tenía `User=despliegue` y `/var/log/salud` es de root. `set -e` cortó el chequeo justo después del primer `FALLO` | `systemctl status salud.service --no-pager` (la línea que acaba en `denied`) y `ls -ld /var/log/salud`. Quitar `User=` del servicio en `provision.sh` |
+| `logrotate`: `unknown option 'notifyempty'` o `extra arguments for create` y `skipping` | Una palabra mal escrita (es `notifempty`) o la `}` en la misma línea que `create`: logrotate **se salta** ese archivo y no lo rota | `sudo logrotate -d /etc/logrotate.d/salud` (dice la línea) · la `}` va sola en su línea |
 
 
 ## Límites
@@ -644,12 +710,13 @@ To                         Action      From
 - **No lee registros rotados `.gz`** (haría falta `zcat`).
 - **El informe contiene IPs de personas reales**: no se publica un informe de un registro real sin taparlas (por ejemplo con `sed`, dejando `.xxx` en el último número), y aun así **se pierde información**: IPs distintas pasan a parecer la misma.
 - **Con `set -o pipefail` y un registro enorme**, `sort ... | head` podría acabar con `SIGPIPE` y matar el script. No pasa con registros pequeños; no lo he probado con uno grande.
-- **`healthcheck.sh` mide en el instante en que lo ejecuto: no vigila.** Para que vigile hay que lanzarlo con un *timer* (como `backup.sh`) y mirar los resultados en `journalctl`; todavía no lo he programado.
-- **Un puerto que escucha no prueba que el servicio responda bien**: nginx puede estar colgado y seguir con el puerto 80 abierto. Para eso haría falta pedir una página con `curl`.
+- **`healthcheck.sh` vigila solo `devops-lab2`, desde dentro, y nadie recibe un aviso.** Lo lanza `salud.timer` cada 5 minutos y apunta los fallos en un archivo, pero si nadie lo lee, una avería puede durar días. Y lo que se corta fuera de la máquina (el cortafuegos, la red) no lo ve: por dentro todo funciona. Más en el [runbook](../proyecto-final/runbook.md).
+- **La web la compruebo pidiendo la página y buscando un texto**, pero solo la de `provision.local` y desde la propia máquina (`127.0.0.1`).
+- **El nombre que se resuelve y la web están escritos dentro del script** (`nombre_dns`, `web`, `texto_web`): no tienen opción, para cambiarlos hay que editar el script.
 - **Solo comprueba un servicio y un puerto por llamada** y solo puertos **TCP** (`ss -tln` no enseña UDP).
 - **La carga es el promedio de 5 minutos**: un pico de unos segundos no se ve. Y la comparo con el número de núcleos: en una máquina de 1 núcleo, `0.70` ya es el 70 %.
 - **`int()` corta, no redondea** (`34,96` → `34`): el porcentaje puede salir 1 punto por debajo de lo que sale a mano. Con umbrales redondos no importa.
-- **Con el umbral por defecto (80) mi disco raíz siempre da `FALLO`** (está al 84 %): el script no sabe que es «normal» en mi máquina.
+- **Con el umbral por defecto (80) el disco raíz de `devops-lab` siempre da `FALLO`** (al 81 % el Día 28): el script no sabe que es «normal» en mi máquina.
 - **Si `df`, `nproc` o `ss` no existen o cambian de formato**, las medidas pueden salir mal sin avisar: el script escribe `MemAvailable` y la columna de `ss` tal como salen en Ubuntu 24.04.
 - **`provision.sh` prepara una sola máquina y solo sé ejecutarlo a mano.** Todo lo que no es «esta máquina, ahora» se queda fuera:
 
@@ -662,10 +729,7 @@ To                         Action      From
 | Quiero que `despliegue` **entre por SSH con clave** | No lo hago: crea el usuario, pero sin clave ni carpeta `.ssh` | Un paso más que copie la clave pública (mirando antes, para no duplicarla) |
 | Quiero saber **qué hará** el script **antes** de ejecutarlo | No puedo: no tiene modo de simulación, **actúa de verdad** desde la primera línea | Tendría que existir algo que **calcule la diferencia** entre cómo está la máquina y cómo debe quedar, y la enseñe **sin tocar nada** |
 
-- **Nunca lo he probado en una máquina nueva de verdad.** En `devops-lab2` `nginx`, `curl` y `ufw` ya estaban de otros días: la rama de «instalar desde cero» no la he visto funcionar. Esa prueba es el Día 27.
-- **La comprobación final solo mira que `nginx` conteste bien, no que sea mi página.** Si la configuración cayera en el sitio por defecto, el `curl` final daría el mismo `200`. Una comprobación más exacta miraría que el cuerpo contenga `Provisionado con provision.sh`.
+- **Desde una máquina nueva lo he probado una vez** (Día 27, desde la snapshot `vacia-con-clave`: código `0` en 22 segundos). Una sola prueba, en una sola máquina.
+- **La comprobación final mira el texto de mi página** (`grep -q 'Provisionado'`), pero solo desde la propia máquina: que se vea desde fuera lo compruebo a mano (ver [`proyecto-final/README.md`](../proyecto-final/README.md)).
 - **Asume que entro por SSH por el puerto 22.** Si en otra máquina el SSH usa otro puerto, `ufw --force enable` con solo el 22 y el 80 abiertos **me dejaría fuera**. Y cualquier otro servicio (por ejemplo, uno en el 8080) quedaría bloqueado.
 - **`ufw` repite `Default incoming policy changed to 'deny'` aunque no cambie nada**: es solo texto, pero hace que la salida no sea idéntica entre máquinas con distintas políticas previas.
-
-
-
