@@ -143,7 +143,8 @@ echo "$carpeta_alertas/alertas.log {
     delaycompress
     missingok
     notifempty
-    create 0640 root adm }" > "$rotacion_salud"
+    create 0640 root adm 
+}" > "$rotacion_salud"
 
 systemctl daemon-reload 
 systemctl enable --now salud.timer

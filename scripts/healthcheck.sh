@@ -151,7 +151,7 @@ fi
 
 # ── 7 · MI WEB ──
 if curl -s --connect-timeout 5 -H "Host: $web" http://127.0.0.1/ | grep -q "$texto_web"; then
-    registrar_ok "Web $web: contesta con mi págna"
+    registrar_ok "Web $web: contesta con mi página"
 else
     registrar_fallo "Web $web: no contesta con mi página"
 fi
